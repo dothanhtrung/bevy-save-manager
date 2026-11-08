@@ -292,7 +292,7 @@ fn listen_channel<T>(
             .as_secs();
         match msg.action {
             IoAction::Save(file_path) => {
-                let save_id = find_save_id(&save_config, &file_path);
+                let save_id = find_save_id(&save_config, Path::new(&file_path));
                 if save_id == 0 {
                     continue;
                 }
@@ -317,7 +317,7 @@ fn listen_channel<T>(
                 }
             }
             IoAction::Load(file_path) => {
-                let save_id = find_save_id(&save_config, &file_path);
+                let save_id = find_save_id(&save_config, Path::new(&file_path));
                 if save_id == 0 {
                     continue;
                 }
@@ -410,12 +410,12 @@ fn random_string(rng: &mut WyRand) -> String {
         .collect()
 }
 
-fn find_save_id(save_config: &SaveConfig, file_path: &str) -> u32 {
+fn find_save_id(save_config: &SaveConfig, file_path: &Path) -> u32 {
     if file_path.is_empty() {
         return 0;
     }
     for (id, info) in save_config.saves.iter() {
-        if file_path == save_config.save_dir.join(&info.path).to_str().unwrap_or_default() {
+        if file_path.eq(save_config.save_dir.join(&info.path).as_path()) {
             return *id;
         }
     }

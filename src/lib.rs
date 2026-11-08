@@ -24,5 +24,5 @@ fn get_relative_path() -> PathBuf {
             return parent_dir.to_path_buf();
         }
     }
-    PathBuf::from(".")
+    PathBuf::new()
 }

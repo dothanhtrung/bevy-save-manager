@@ -12,8 +12,6 @@ use crate::{
 use bevy::app::App;
 use bevy::ecs::component::Mutable;
 use bevy::ecs::system::Commands;
-#[cfg(feature = "log")]
-use bevy::prelude::warn;
 use bevy::prelude::{
     Deref,
     DerefMut,
