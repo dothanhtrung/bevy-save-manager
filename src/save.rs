@@ -312,6 +312,7 @@ fn listen_channel<T>(
                 if let Some(info) = save_config.saves.get_mut(&save_id) {
                     current_save.duration += now - **play_time_track;
                     info.duration = current_save.duration;
+                    info.modified_at = now;
                     **play_time_track = now;
                     setting_changed.write(GameSettingChanged);
                 }
