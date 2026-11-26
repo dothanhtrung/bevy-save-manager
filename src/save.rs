@@ -19,9 +19,9 @@ use bevy::app::{
     Startup,
 };
 use bevy::ecs::component::Mutable;
-use bevy::platform::collections::HashMap;
 #[cfg(feature = "log")]
-use bevy::prelude::error;
+use bevy::log::{info, error};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::{
     Commands,
     Deref,
@@ -123,12 +123,18 @@ pub struct LoadGame(pub u32);
 pub struct LoadRecent;
 
 /// Fired when loading from file finished
-#[derive(Message, Deref, DerefMut)]
-pub struct LoadGameSaveFinished(pub Result<(), String>);
+#[derive(Message)]
+pub struct LoadGameSaveFinished {
+    pub save_id: u32,
+    pub ret: Result<(), String>,
+}
 
 /// Fired when saving to file finished
-#[derive(Message, Deref, DerefMut)]
-pub struct SaveGameFinished(pub Result<(), String>);
+#[derive(Message)]
+pub struct SaveGameFinished {
+    pub save_id: u32,
+    pub ret: Result<(), String>,
+}
 
 #[derive(Resource, Default)]
 pub struct CurrentSave {
@@ -146,7 +152,7 @@ impl CurrentSave {
 #[derive(Resource, Deref, DerefMut)]
 struct PlayTimeTrack(u64);
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct SaveInfo {
     pub name: String,
     /// Path to save file. Alternative to `save_dir`.
@@ -157,7 +163,7 @@ pub struct SaveInfo {
     pub modified_at: u64,
 }
 
-#[derive(Resource, Deserialize, Serialize, Clone)]
+#[derive(Resource, Deserialize, Serialize, Clone, Debug)]
 pub struct SaveConfig {
     /// Valid save id start from 1
     pub saves: HashMap<u32, SaveInfo>,
@@ -199,9 +205,14 @@ fn on_load<T>(
     for id in load_message.read() {
         if let Some(info) = save_config.saves.get(&id.0) {
             let saved_path = save_config.save_dir.join(&info.path);
+            #[cfg(feature = "log")]
+            info!("Loading save id {} from {:?}...", id.0, saved_path);
             T::load_from(&saved_path, &channel.sender, &file_format);
         } else {
-            load_finished.write(LoadGameSaveFinished(Err("Save file does not exist".to_string())));
+            load_finished.write(LoadGameSaveFinished {
+                save_id: id.0,
+                ret: Err("Save file does not exist".to_string()),
+            });
         }
     }
 }
@@ -265,9 +276,12 @@ fn on_save<T>(
         let save_id = **msg;
         if let Some(info) = save_config.saves.get(&save_id) {
             let saved_path = save_config.save_dir.join(&info.path);
+            #[cfg(feature = "log")]
+            info!("Saving id {} to {:?}...", save_id, saved_path);
             save_data.save_to(saved_path.clone(), &channel, &file_format.0);
         } else {
-            // save_id does not exist. Create a new save.
+            #[cfg(feature = "log")]
+            info!("Id {} does not exist. Create new save", save_id);
             new_save.write(NewSave(String::new()));
         }
     }
@@ -301,10 +315,13 @@ fn listen_channel<T>(
 
                 match msg.result {
                     Ok(_) => {
-                        save_message.write(SaveGameFinished(Ok(())));
+                        save_message.write(SaveGameFinished { save_id, ret: Ok(()) });
                     }
                     Err(e) => {
-                        save_message.write(SaveGameFinished(Err(e.to_string())));
+                        save_message.write(SaveGameFinished {
+                            save_id,
+                            ret: Err(e.to_string()),
+                        });
                         continue;
                     }
                 }
@@ -325,14 +342,17 @@ fn listen_channel<T>(
                 match msg.result {
                     Ok(Some(data)) => {
                         *save_data = data;
-                        load_message.write(LoadGameSaveFinished(Ok(())));
+                        load_message.write(LoadGameSaveFinished { save_id, ret: Ok(()) });
                     }
                     Ok(None) => {
-                        load_message.write(LoadGameSaveFinished(Err("Data is empty".to_string())));
+                        load_message.write(LoadGameSaveFinished {
+                            save_id,
+                            ret: Err("Data is empty".to_string()),
+                        });
                         continue;
                     }
                     Err(e) => {
-                        load_message.write(LoadGameSaveFinished(Err(e)));
+                        load_message.write(LoadGameSaveFinished { save_id, ret: Err(e) });
                         continue;
                     }
                 }
