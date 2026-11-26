@@ -354,20 +354,29 @@ fn on_delete(
     mut current_save: ResMut<CurrentSave>,
     mut delete_event: MessageReader<DeleteSave>,
     mut save_config: ResMut<SaveConfig>,
+    mut setting_changed: MessageWriter<GameSettingChanged>,
 ) {
+    let mut changed = false;
     for saved_id in delete_event.read() {
-        if let Some(info) = save_config.saves.get(&saved_id.0) {
-            if let Err(_e) = fs::remove_file(&info.path) {
-                #[cfg(feature = "log")]
-                error!("Failed to delete save data {}: {}", info.path.display(), _e);
-            } else {
-                save_config.saves.remove(&saved_id.0);
-                current_save.reset();
-                if save_config.last_saved == **saved_id {
-                    save_config.last_saved = 0;
-                }
-            }
+        let Some(info) = save_config.saves.remove(&saved_id.0) else {
+            continue;
+        };
+        let path = save_config.save_dir.join(&info.path);
+        if let Err(_e) = fs::remove_file(&path) {
+            #[cfg(feature = "log")]
+            error!("Failed to delete save data {}: {}", path.display(), _e);
+            continue;
         }
+        if current_save.save_id == saved_id.0 {
+            current_save.reset();
+        }
+        if save_config.last_saved == **saved_id {
+            save_config.last_saved = 0;
+        }
+        changed = true;
+    }
+    if changed {
+        setting_changed.write(GameSettingChanged);
     }
 }
 
