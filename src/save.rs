@@ -8,6 +8,7 @@ use crate::file_format::{
 use crate::setting::{
     GameSetting,
     GameSettingChanged,
+    GameSettingLoaded,
     GameSettingPlugin,
 };
 use crate::{
@@ -20,7 +21,10 @@ use bevy::app::{
 };
 use bevy::ecs::component::Mutable;
 #[cfg(feature = "log")]
-use bevy::log::{info, error};
+use bevy::log::{
+    error,
+    info,
+};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::{
     Commands,
@@ -39,6 +43,7 @@ use bevy::prelude::{
     With,
     on_message,
 };
+use bevy::time::common_conditions::on_timer;
 use bevy_rand::prelude::{
     EntropyPlugin,
     GlobalRng,
@@ -55,7 +60,10 @@ use std::path::{
     Path,
     PathBuf,
 };
-use std::time::SystemTime;
+use std::time::{
+    Duration,
+    SystemTime,
+};
 
 #[derive(Default)]
 pub struct GameSavePlugin<T>
@@ -79,48 +87,41 @@ where
             .insert_resource(SaveFileFormat(FileFormat::Bin))
             .insert_resource(CurrentSave::default())
             .insert_resource(PlayTimeTrack(0))
-            .add_message::<NewSave>()
-            .add_message::<QuickSave>()
-            .add_message::<SaveGame>()
-            .add_message::<DeleteSave>()
-            .add_message::<LoadGame>()
-            .add_message::<LoadRecent>()
+            .insert_resource(MessageQueue::default())
+            .add_message::<SaveMessage>()
             .add_message::<LoadGameSaveFinished>()
             .add_message::<SaveGameFinished>()
             .add_systems(Startup, setup_channel::<T>)
             .add_systems(Update, listen_channel::<T>)
-            .add_systems(Update, on_load::<T>.run_if(on_message::<LoadGame>))
-            .add_systems(Update, on_load_recent.run_if(on_message::<LoadRecent>))
-            .add_systems(Update, on_save::<T>.run_if(on_message::<SaveGame>))
-            .add_systems(Update, on_new_save::<T>.run_if(on_message::<NewSave>))
-            .add_systems(Update, on_quick_save.run_if(on_message::<QuickSave>))
-            .add_systems(Update, on_delete.run_if(on_message::<DeleteSave>));
+            .add_systems(Update, pop_queue.run_if(on_timer(Duration::from_millis(100))))
+            .add_systems(Update, wait_for_config_loaded.run_if(on_message::<GameSettingLoaded>))
+            .add_systems(
+                Update,
+                (
+                    on_load::<T>,
+                    on_load_recent,
+                    on_save::<T>,
+                    on_new_save::<T>,
+                    on_quick_save,
+                    on_delete,
+                )
+                    .run_if(on_message::<SaveMessage>),
+            );
     }
 }
 
 #[derive(Resource, Deref, DerefMut)]
 pub struct SaveFileFormat(pub FileFormat);
 
-/// Save to current save file.
-#[derive(Message)]
-pub struct QuickSave;
-
-/// Create new save
-#[derive(Message, Deref, DerefMut)]
-pub struct NewSave(pub String);
-
-/// Tell system to save data to file by save id.
-#[derive(Message, Deref, DerefMut)]
-pub struct SaveGame(pub u32);
-
-#[derive(Message, Deref, DerefMut)]
-pub struct DeleteSave(pub u32);
-
-#[derive(Message, Deref, DerefMut)]
-pub struct LoadGame(pub u32);
-
-#[derive(Message)]
-pub struct LoadRecent;
+#[derive(Message, Clone, PartialEq, Eq)]
+pub enum SaveMessage {
+    QuickSave,
+    New(String),
+    Save(u32), // TODO: Set save name
+    Delete(u32),
+    Load(u32),
+    LoadRecent,
+}
 
 /// Fired when loading from file finished
 #[derive(Message)]
@@ -154,21 +155,30 @@ struct PlayTimeTrack(u64);
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct SaveInfo {
+    #[serde(default)]
     pub name: String,
     /// Path to save file. Alternative to `save_dir`.
+    #[serde(default)]
     pub path: PathBuf,
     /// Play duration in UNIX epoch
+    #[serde(default)]
     pub duration: u64,
     /// Modified time in UNIX epoch
+    #[serde(default)]
     pub modified_at: u64,
 }
 
 #[derive(Resource, Deserialize, Serialize, Clone, Debug)]
 pub struct SaveConfig {
     /// Valid save id start from 1
+    #[serde(default)]
     pub saves: HashMap<u32, SaveInfo>,
+    #[serde(default)]
     pub save_dir: PathBuf,
-    last_saved: u32,
+    #[serde(default)]
+    pub last_saved: u32,
+    #[serde(default)]
+    pub is_locked: bool,
 }
 
 impl Default for SaveConfig {
@@ -177,12 +187,32 @@ impl Default for SaveConfig {
             saves: HashMap::new(),
             save_dir: PathBuf::from("saves"),
             last_saved: 0,
+            is_locked: true,
         }
     }
 }
 
 impl GameSetting for SaveConfig {
     const DEFAULT_CONF: &'static str = "saves/save_setting.conf";
+}
+
+#[derive(Resource, Default)]
+struct MessageQueue {
+    queue: Vec<SaveMessage>,
+}
+
+fn wait_for_config_loaded(mut save_config: ResMut<SaveConfig>, mut msg: MessageReader<GameSettingLoaded>) {
+    for msg in msg.read() {
+        if msg.path == SaveConfig::DEFAULT_CONF{
+            save_config.is_locked = false;
+        }
+    }
+}
+
+fn pop_queue(mut message_writer: MessageWriter<SaveMessage>, mut message_queue: ResMut<MessageQueue>) {
+    if let Some(msg) = message_queue.queue.pop() {
+        message_writer.write(msg);
+    }
 }
 
 fn setup_channel<T>(mut commands: Commands)
@@ -194,37 +224,59 @@ where
 }
 
 fn on_load<T>(
-    mut load_message: MessageReader<LoadGame>,
-    save_config: Res<SaveConfig>,
+    mut messages: MessageReader<SaveMessage>,
+    mut save_config: ResMut<SaveConfig>,
     mut load_finished: MessageWriter<LoadGameSaveFinished>,
     channel: Res<IoChannel<T>>,
     file_format: Res<SaveFileFormat>,
+    mut message_queue: ResMut<MessageQueue>,
 ) where
     T: Resource + EncryptSave,
 {
-    for id in load_message.read() {
-        if let Some(info) = save_config.saves.get(&id.0) {
-            let saved_path = save_config.save_dir.join(&info.path);
-            #[cfg(feature = "log")]
-            info!("Loading save id {} from {:?}...", id.0, saved_path);
-            T::load_from(&saved_path, &channel.sender, &file_format);
-        } else {
-            load_finished.write(LoadGameSaveFinished {
-                save_id: id.0,
-                ret: Err("Save file does not exist".to_string()),
-            });
+    for msg in messages.read() {
+        if let SaveMessage::Load(id) = msg {
+            if save_config.is_locked {
+                message_queue.queue.insert(0, msg.clone());
+                continue;
+            }
+
+            if let Some(info) = save_config.saves.get(id) {
+                let saved_path = save_config.save_dir.join(&info.path);
+                save_config.is_locked = true;
+                #[cfg(feature = "log")]
+                info!("Loading save id {} from {:?}...", id, saved_path);
+                T::load_from(&saved_path, &channel.sender, &file_format);
+            } else {
+                load_finished.write(LoadGameSaveFinished {
+                    save_id: *id,
+                    ret: Err("Save file does not exist".to_string()),
+                });
+            }
         }
     }
 }
 
-fn on_load_recent(save_config: Res<SaveConfig>, mut load_message: MessageWriter<LoadGame>) {
-    load_message.write(LoadGame(save_config.last_saved));
+fn on_load_recent(
+    save_config: Res<SaveConfig>,
+    mut message: MessageReader<SaveMessage>,
+    mut message_queue: ResMut<MessageQueue>,
+) {
+    for msg in message.read() {
+        if *msg == SaveMessage::LoadRecent {
+            if save_config.is_locked {
+                message_queue.queue.insert(0, msg.clone());
+                continue;
+            }
+            message_queue.queue.insert(0, SaveMessage::Load(save_config.last_saved));
+        }
+    }
 }
 
 fn on_new_save<T>(
-    mut new_save_msg: MessageReader<NewSave>,
+    mut new_save_msg: MessageReader<SaveMessage>,
     mut rng: Single<&mut WyRand, With<GlobalRng>>,
     mut save_config: ResMut<SaveConfig>,
+    mut message_queue: ResMut<MessageQueue>,
     mut setting_changed: MessageWriter<GameSettingChanged>,
     mut play_time_track: ResMut<PlayTimeTrack>,
     channel: Res<IoChannel<T>>,
@@ -234,55 +286,70 @@ fn on_new_save<T>(
     T: Resource + EncryptSave,
 {
     for msg in new_save_msg.read() {
-        let file_name = format!("{}.dat", random_string(&mut rng));
-        let mut saved_path = save_config.save_dir.join(file_name.as_str());
-        if !saved_path.is_absolute() {
-            saved_path = get_relative_path().join(saved_path);
+        if let SaveMessage::New(save_name) = msg {
+            if save_config.is_locked {
+                message_queue.queue.push(msg.clone());
+                continue;
+            }
+
+            save_config.is_locked = true;
+            let file_name = format!("{}.dat", random_string(&mut rng));
+            let mut saved_path = save_config.save_dir.join(file_name.as_str());
+            if !saved_path.is_absolute() {
+                saved_path = get_relative_path().join(saved_path);
+            }
+
+            // TODO: Handle max_key == max of u32
+            let save_id = if let Some(max_key) = save_config.saves.keys().max() { max_key + 1 } else { 1 };
+            data.save_to(saved_path.clone(), &channel, &file_format.0);
+
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            save_config.saves.insert(
+                save_id,
+                SaveInfo {
+                    name: save_name.clone(),
+                    path: PathBuf::from(file_name),
+                    duration: 0,
+                    modified_at: now,
+                },
+            );
+            setting_changed.write(GameSettingChanged);
+            **play_time_track = now;
         }
-
-        // TODO: Handle max_key == max of u32
-        let save_id = if let Some(max_key) = save_config.saves.keys().max() { max_key + 1 } else { 1 };
-        data.save_to(saved_path.clone(), &channel, &file_format.0);
-
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        save_config.saves.insert(
-            save_id,
-            SaveInfo {
-                name: msg.0.clone(),
-                path: PathBuf::from(file_name),
-                duration: 0,
-                modified_at: now,
-            },
-        );
-        setting_changed.write(GameSettingChanged);
-        **play_time_track = now;
     }
 }
 
 fn on_save<T>(
     save_data: Res<T>,
-    mut save_message: MessageReader<SaveGame>,
-    save_config: Res<SaveConfig>,
+    mut save_message: MessageReader<SaveMessage>,
+    mut save_config: ResMut<SaveConfig>,
+    mut message_queue: ResMut<MessageQueue>,
     channel: Res<IoChannel<T>>,
-    mut new_save: MessageWriter<NewSave>,
     file_format: Res<SaveFileFormat>,
 ) where
     T: Resource + EncryptSave,
 {
     for msg in save_message.read() {
-        let save_id = **msg;
-        if let Some(info) = save_config.saves.get(&save_id) {
-            let saved_path = save_config.save_dir.join(&info.path);
-            #[cfg(feature = "log")]
-            info!("Saving id {} to {:?}...", save_id, saved_path);
-            save_data.save_to(saved_path.clone(), &channel, &file_format.0);
-        } else {
-            #[cfg(feature = "log")]
-            info!("Id {} does not exist. Create new save", save_id);
-            new_save.write(NewSave(String::new()));
+        if let SaveMessage::Save(save_id) = msg {
+            if save_config.is_locked {
+                message_queue.queue.insert(0, msg.clone());
+                continue;
+            }
+
+            save_config.is_locked = true;
+            if let Some(info) = save_config.saves.get(save_id) {
+                let saved_path = save_config.save_dir.join(&info.path);
+                #[cfg(feature = "log")]
+                info!("Saving id {} to {:?}...", save_id, saved_path);
+                save_data.save_to(saved_path.clone(), &channel, &file_format.0);
+            } else {
+                #[cfg(feature = "log")]
+                info!("Id {} does not exist. Create new save", save_id);
+                message_queue.queue.insert(0, SaveMessage::New(String::new()));
+            }
         }
     }
 }
@@ -306,6 +373,7 @@ fn listen_channel<T>(
             .as_secs();
         match msg.action {
             IoAction::Save(file_path) => {
+                save_config.is_locked = false;
                 let save_id = find_save_id(&save_config, Path::new(&file_path));
                 if save_id == 0 {
                     continue;
@@ -335,6 +403,7 @@ fn listen_channel<T>(
                 }
             }
             IoAction::Load(file_path) => {
+                save_config.is_locked = false;
                 let save_id = find_save_id(&save_config, Path::new(&file_path));
                 if save_id == 0 {
                     continue;
@@ -366,35 +435,59 @@ fn listen_channel<T>(
     }
 }
 
-fn on_quick_save(current_save: Res<CurrentSave>, mut save_message: MessageWriter<SaveGame>) {
-    let save_id = current_save.save_id;
-    save_message.write(SaveGame(save_id));
+fn on_quick_save(
+    current_save: Res<CurrentSave>,
+    mut read_message: MessageReader<SaveMessage>,
+    mut message_queue: ResMut<MessageQueue>,
+    save_config: Res<SaveConfig>,
+) {
+    for msg in read_message.read() {
+        if *msg == SaveMessage::QuickSave {
+            if save_config.is_locked {
+                message_queue.queue.insert(0, msg.clone());
+                continue;
+            }
+            message_queue.queue.insert(0, SaveMessage::Save(current_save.save_id));
+        }
+    }
 }
 
 fn on_delete(
     mut current_save: ResMut<CurrentSave>,
-    mut delete_event: MessageReader<DeleteSave>,
+    mut delete_event: MessageReader<SaveMessage>,
     mut save_config: ResMut<SaveConfig>,
     mut setting_changed: MessageWriter<GameSettingChanged>,
+    mut message_queue: ResMut<MessageQueue>,
 ) {
     let mut changed = false;
-    for saved_id in delete_event.read() {
-        let Some(info) = save_config.saves.remove(&saved_id.0) else {
-            continue;
-        };
-        let path = save_config.save_dir.join(&info.path);
-        if let Err(_e) = fs::remove_file(&path) {
-            #[cfg(feature = "log")]
-            error!("Failed to delete save data {}: {}", path.display(), _e);
-            continue;
+    for msg in delete_event.read() {
+        if let SaveMessage::Delete(save_id) = msg {
+            if save_config.is_locked {
+                message_queue.queue.insert(0, msg.clone());
+                continue;
+            }
+
+            save_config.is_locked = true;
+
+            let Some(info) = save_config.saves.remove(save_id) else {
+                continue;
+            };
+            let path = save_config.save_dir.join(&info.path);
+            if let Err(_e) = fs::remove_file(&path) {
+                #[cfg(feature = "log")]
+                error!("Failed to delete save data {}: {}", path.display(), _e);
+                continue;
+            }
+            if current_save.save_id == *save_id {
+                current_save.reset();
+            }
+            if save_config.last_saved == *save_id {
+                save_config.last_saved = 0;
+            }
+            changed = true;
+
+            save_config.is_locked = false;
         }
-        if current_save.save_id == saved_id.0 {
-            current_save.reset();
-        }
-        if save_config.last_saved == **saved_id {
-            save_config.last_saved = 0;
-        }
-        changed = true;
     }
     if changed {
         setting_changed.write(GameSettingChanged);

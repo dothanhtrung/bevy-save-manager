@@ -12,7 +12,9 @@ pub(crate) mod bin_file;
 pub(crate) mod ron_file;
 
 pub enum IoAction {
+    /// Save action with file path
     Save(String),
+    /// Load action with file path
     Load(String),
 }
 

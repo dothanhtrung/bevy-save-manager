@@ -9,7 +9,10 @@ use crate::{
     FileFormat,
     get_relative_path,
 };
-use bevy::app::{App, PreStartup};
+use bevy::app::{
+    App,
+    PreStartup,
+};
 use bevy::ecs::component::Mutable;
 use bevy::ecs::system::Commands;
 use bevy::prelude::{
@@ -63,10 +66,16 @@ pub struct SettingFileFormat(pub FileFormat);
 pub struct GameSettingChanged;
 
 #[derive(Message)]
-pub struct GameSettingLoaded(pub Result<(), String>);
+pub struct GameSettingLoaded {
+    pub path: String,
+    pub ret: Result<(), String>,
+}
 
 #[derive(Message)]
-pub struct GameSettingSaved(pub Result<(), String>);
+pub struct GameSettingSaved {
+    pub path: String,
+    pub ret: Result<(), String>,
+}
 
 fn setup_channel<T>(mut commands: Commands)
 where
@@ -86,26 +95,32 @@ fn listen_channel<T>(
 {
     for msg in channel.receiver.try_iter() {
         match msg.action {
-            IoAction::Save(_) => match msg.result {
+            IoAction::Save(path) => match msg.result {
                 Ok(_) => {
-                    save_message.write(GameSettingSaved(Ok(())));
+                    save_message.write(GameSettingSaved { path, ret: Ok(()) });
                 }
                 Err(e) => {
-                    save_message.write(GameSettingSaved(Err(e.to_string())));
+                    save_message.write(GameSettingSaved {
+                        path,
+                        ret: Err(e.to_string()),
+                    });
                     continue;
                 }
             },
-            IoAction::Load(_) => match msg.result {
+            IoAction::Load(path) => match msg.result {
                 Ok(Some(data)) => {
                     *setting = data;
-                    load_message.write(GameSettingLoaded(Ok(())));
+                    load_message.write(GameSettingLoaded { path, ret: Ok(()) });
                 }
                 Ok(None) => {
-                    load_message.write(GameSettingLoaded(Err("Data is empty".to_string())));
+                    load_message.write(GameSettingLoaded {
+                        path,
+                        ret: Err("Data is empty".to_string()),
+                    });
                     continue;
                 }
                 Err(e) => {
-                    load_message.write(GameSettingLoaded(Err(e)));
+                    load_message.write(GameSettingLoaded { path, ret: Err(e) });
                     continue;
                 }
             },

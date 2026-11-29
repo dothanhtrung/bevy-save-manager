@@ -1,12 +1,16 @@
 use std::time::Duration;
 
-use bevy::time::common_conditions::{on_timer, once_after_delay};
+use bevy::time::common_conditions::on_timer;
 use bevy::{
     color::palettes::tailwind::RED_900,
     prelude::*,
 };
 use bevy_save_manager::save::{
-    EncryptSave, GameSavePlugin, LoadGameSaveFinished, LoadRecent, QuickSave, SaveGameFinished,
+    EncryptSave,
+    GameSavePlugin,
+    LoadGameSaveFinished,
+    SaveGameFinished,
+    SaveMessage,
 };
 use serde::{
     Deserialize,
@@ -21,9 +25,9 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(Update, log)
         // Make sure the setting is finished. You should listen on the event `GameSettingLoaded`
-        .add_systems(Update, load_recent_save.run_if(once_after_delay(Duration::from_secs(3))))
+        .add_systems(PostStartup, load_recent_save)
         // save every 3 seconds
-        .add_systems(Update, quick_save.run_if(on_timer(Duration::from_secs(10))))
+        .add_systems(Update, quick_save.run_if(on_timer(Duration::from_secs(3))))
         .add_systems(Update, game_process.run_if(on_timer(Duration::from_millis(66))))
         .run();
 }
@@ -35,8 +39,8 @@ struct SaveData {
 
 impl EncryptSave for SaveData {}
 
-fn load_recent_save(mut load_request: MessageWriter<LoadRecent>) {
-    load_request.write(LoadRecent);
+fn load_recent_save(mut load_request: MessageWriter<SaveMessage>) {
+    load_request.write(SaveMessage::LoadRecent);
 }
 
 fn setup(mut commands: Commands, saved_data: Res<SaveData>) {
@@ -47,8 +51,9 @@ fn setup(mut commands: Commands, saved_data: Res<SaveData>) {
     ));
 }
 
-fn quick_save(mut save_request: MessageWriter<QuickSave>) {
-    save_request.write(QuickSave);
+fn quick_save(mut save_request: MessageWriter<SaveMessage>) {
+    info!("Quick save");
+    save_request.write(SaveMessage::QuickSave);
 }
 
 fn game_process(mut query: Query<&mut Transform, With<Sprite>>) {
