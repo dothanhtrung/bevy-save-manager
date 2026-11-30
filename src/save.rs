@@ -94,10 +94,7 @@ where
             .add_systems(Startup, setup_channel::<T>)
             .add_systems(Update, listen_channel::<T>)
             .add_systems(Update, pop_queue.run_if(on_timer(Duration::from_millis(100))))
-            .add_systems(
-                Update,
-                wait_for_config_loaded.run_if(on_message::<GameSettingLoaded>),
-            )
+            .add_systems(Update, wait_for_config_loaded.run_if(on_message::<GameSettingLoaded>))
             .add_systems(Update, recv_save_message::<T>.run_if(on_message::<SaveMessage>));
     }
 }
@@ -107,11 +104,17 @@ pub struct SaveFileFormat(pub FileFormat);
 
 #[derive(Message, Clone, PartialEq, Eq)]
 pub enum SaveMessage {
+    /// Save to the current saved game
     QuickSave,
+    /// Create new save
     New(String),
-    Save(u32), // TODO: Set save name
+    /// Save to a specific saved game
+    Save(u32), // TODO: Set saved name
+    /// Delete a saved
     Delete(u32),
+    /// Load a specific saved
     Load(u32),
+    /// Load the last saved game
     LoadRecent,
 }
 
@@ -265,6 +268,7 @@ fn recv_save_message<T>(
                         &mut setting_changed,
                         &mut play_time_track,
                         &mut rng,
+                        &mut save_finished,
                     );
                 }
             }
@@ -288,6 +292,7 @@ fn recv_save_message<T>(
                     &mut setting_changed,
                     &mut play_time_track,
                     &mut rng,
+                    &mut save_finished,
                 );
             }
             SaveMessage::Delete(save_id) => {
@@ -356,6 +361,7 @@ fn new<T>(
     setting_changed: &mut MessageWriter<GameSettingChanged>,
     play_time_track: &mut PlayTimeTrack,
     rng: &mut Single<&mut WyRand, With<GlobalRng>>,
+    save_finished: &mut MessageWriter<SaveGameFinished>,
 ) where
     T: Resource + EncryptSave,
 {
@@ -366,8 +372,20 @@ fn new<T>(
         saved_path = get_relative_path().join(saved_path);
     }
 
-    // TODO: Handle max_key == max of u32
-    let save_id = if let Some(max_key) = save_config.saves.keys().max() { max_key + 1 } else { 1 };
+    let save_id = if let Some(max_key) = save_config.saves.keys().max() {
+        if *max_key < u32::MAX {
+            max_key + 1
+        } else {
+            save_finished.write(SaveGameFinished {
+                save_id: *max_key,
+                ret: Err("Save id reached u32::MAX".to_string()),
+            });
+            return;
+        }
+    } else {
+        // Save id start from 1
+        1
+    };
     save_data.save_to(saved_path.clone(), channel, &file_format.0);
 
     let now = SystemTime::now()

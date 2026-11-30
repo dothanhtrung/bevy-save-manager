@@ -24,7 +24,6 @@ fn main() {
         .add_plugins(GameSavePlugin::<SaveData>::default())
         .add_systems(Startup, setup)
         .add_systems(Update, log)
-        // Make sure the setting is finished. You should listen on the event `GameSettingLoaded`
         .add_systems(PostStartup, load_recent_save)
         // save every 3 seconds
         .add_systems(Update, quick_save.run_if(on_timer(Duration::from_secs(3))))
@@ -32,6 +31,7 @@ fn main() {
         .run();
 }
 
+// The data that will be saved
 #[derive(Resource, Default, Serialize, Deserialize)]
 struct SaveData {
     pos: Vec3,
@@ -40,6 +40,7 @@ struct SaveData {
 impl EncryptSave for SaveData {}
 
 fn load_recent_save(mut load_request: MessageWriter<SaveMessage>) {
+    // Load the recent save with SaveMessage::LoadRecent or SaveMessage::Load(save_id)
     load_request.write(SaveMessage::LoadRecent);
 }
 
@@ -53,6 +54,7 @@ fn setup(mut commands: Commands, saved_data: Res<SaveData>) {
 
 fn quick_save(mut save_request: MessageWriter<SaveMessage>) {
     info!("Quick save");
+    // Save with SaveMessage::QuickSave or SaveMessage::Save(save_id)
     save_request.write(SaveMessage::QuickSave);
 }
 
@@ -62,6 +64,7 @@ fn game_process(mut query: Query<&mut Transform, With<Sprite>>) {
     }
 }
 
+// You can know when the load/save is finished with these messages
 fn log(mut load_finished: MessageReader<LoadGameSaveFinished>, mut save_finished: MessageReader<SaveGameFinished>) {
     for msg in load_finished.read() {
         if let Err(e) = &msg.ret {
